@@ -341,6 +341,9 @@ bool apply_h3_only_option(Options& options, std::string_view key, std::string_vi
     options.pack.diff_diffusion = named(key, value, k_diff, ascii_lower(value));
   } else if (key == "facefix") {
     options.pack.is_facefix = toggle(key, value);
+  } else if (key == "dub") {
+    set_opt_path(options.dub, key, value);
+    options.pack.is_lock_video = !options.dub.empty();
   } else if (plan::set(options.attention, key, value, block_count)) {
     return true;
   } else {
@@ -460,6 +463,7 @@ std::span<const engine::OptionDef> option_defs() noexcept {
       {"denoise", K::number, H::allow},
       {"diff-diffusion", K::text, H::allow},
       {"facefix", K::flag, H::allow},
+      {"dub", K::media_input, H::upload_only},
       {"spark", K::flag, H::allow},
       {"spark-warmup", K::number, H::allow},
       {"spark-min-rows", K::integer, H::allow},
@@ -720,7 +724,8 @@ Options parse(std::span<const std::string_view> pairs, Options options) {
 
 const char* apply_head_defaults(Options& options, const StepHead& head, bool has_audio) {
   options.pack.is_image_model = !has_audio;
-  if (!has_audio && !options.has_explicit_audio_mode) options.pack.audio_mode = engine::AudioMode::none;
+  if (!has_audio && !options.has_explicit_audio_mode && !options.pack.is_lock_video)
+    options.pack.audio_mode = engine::AudioMode::none;
   if (head.kind == HeadKind::plain) return nullptr;
   if (!options.has_explicit_sampler) {
     options.pack.sampler = Sampler::euler;

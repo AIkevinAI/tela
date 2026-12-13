@@ -491,10 +491,34 @@ bool serves_preloaded_codecs(const std::vector<std::string>& engine_options) {
   return true;
 }
 
+std::filesystem::path dub_source_video(const std::vector<std::string>& options) {
+  std::string dub;
+  for (const std::string& opt : options) {
+    const auto [key, value, has_eq] = parse::split_pair(opt, true);
+    if (key == "reset") {
+      const std::string low = ascii_lower(value);
+      if (!has_eq || low.empty() || low == "on" || low == "1" || low == "true") dub.clear();
+    } else if (key == "dub" && has_eq) {
+      const std::string low = ascii_lower(value);
+      if (low.empty() || low == "off" || low == "none") dub.clear();
+      else dub = std::string(value);
+    }
+  }
+  return dub.empty() ? fs::path{} : parse::path_from_utf8(dub);
+}
+
 void write_output_media(const tela_outputs& outputs, const fs::path& path, const engine::VideoEncodeOptions& encode,
-                        double fps, std::string_view metadata_json) {
-  if (is_image_output_ext(path)) engine::write_image(outputs, path, metadata_json);
-  else engine::write_clip(outputs, path, encode, fps, metadata_json);
+                        double fps, std::string_view metadata_json, const fs::path& remux_video) {
+  if (!outputs.frames && outputs.audio && outputs.audio_samples > 0) {
+    if (is_image_output_ext(path))
+      throw std::runtime_error("dub: cannot write audio-only output to image path " + parse::utf8_from_path(path));
+    engine::remux_video_with_audio(remux_video, outputs.audio, outputs.audio_samples, outputs.audio_rate, path,
+                                   metadata_json);
+  } else if (is_image_output_ext(path)) {
+    engine::write_image(outputs, path, metadata_json);
+  } else {
+    engine::write_clip(outputs, path, encode, fps, metadata_json);
+  }
 }
 
 MetadataMode parse_metadata_mode(std::string_view raw) {
@@ -969,11 +993,23 @@ void validate_spec_geometry(const RenderSpec& spec) {
 
 void validate_local_media_inputs(const RenderSpec& spec, const engine::Family* family) {
   check_refs_exist(parse_refs(spec.refs));
+  std::vector<std::pair<std::string, std::string>> active_media;
   for (const std::string& opt : spec.options) {
     const auto [k, v, has_eq] = parse::split_pair(opt, true);
+    if (k == "reset") {
+      const std::string low = ascii_lower(v);
+      if (!has_eq || low.empty() || low == "on" || low == "1" || low == "true") active_media.clear();
+      continue;
+    }
     if (!has_eq) continue;
     const engine::OptionDef* def = find_known_option(k, family);
     if (!def || def->kind != engine::OptionKind::media_input) continue;
+    if (!def->repeatable) {
+      std::erase_if(active_media, [&](const auto& p) { return p.first == k; });
+    }
+    active_media.emplace_back(k, std::string(v));
+  }
+  for (const auto& [k, v] : active_media) {
     const fs::path p = extract_media_option_path(v);
     if (!p.empty() && !fs::exists(p)) {
       std::string label = k;

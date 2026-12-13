@@ -442,7 +442,7 @@ void upload_request_inputs(Model& model, const Request& request, cudaStream_t st
 }
 
 struct StepCacheRunner {
-  bool use_tea = false, use_taylor = false, active = false, cache_audio = false;
+  bool use_tea = false, use_taylor = false, active = false, cache_audio = false, video_locked = false;
   float* prev_dev = nullptr;
   float* prev2_dev = nullptr;
   double* sums_dev = nullptr;
@@ -471,6 +471,7 @@ struct StepCacheRunner {
 
     sums_dev = reinterpret_cast<double*>(prev_dev + round_up(total_floats, std::size_t(2)));
     cache_audio = !detail::is_audio_forced(request) && audio_floats > 0;
+    video_locked = detail::is_video_locked(request);
     active_floats = cache_audio ? total_floats : video_floats;
   }
 
@@ -495,10 +496,15 @@ struct StepCacheRunner {
   void snapshot(const Buffers& b, cudaStream_t stream) {
     if (!active) return;
     if (have_prev) {
-      plan::rel_l1_accum_gpu(b.denoised, prev_dev, video_floats, sums_dev, stream);
+      const bool audio_only_cache = video_locked && cache_audio;
+      if (!audio_only_cache)
+        plan::rel_l1_accum_gpu(b.denoised, prev_dev, video_floats, sums_dev, stream);
       if (cache_audio)
         plan::rel_l1_accum_gpu(b.denoised + video_floats, prev_dev + video_floats, audio_floats, sums_dev + 2, stream);
-      CUDA_CHECK(cudaMemcpyAsync(h_sums, sums_dev, (cache_audio ? 4 : 2) * sizeof(double), cudaMemcpyDeviceToHost, stream));
+      if (audio_only_cache)
+        CUDA_CHECK(cudaMemcpyAsync(h_sums + 2, sums_dev + 2, 2 * sizeof(double), cudaMemcpyDeviceToHost, stream));
+      else
+        CUDA_CHECK(cudaMemcpyAsync(h_sums, sums_dev, (cache_audio ? 4 : 2) * sizeof(double), cudaMemcpyDeviceToHost, stream));
       pending_metric = true;
       if (use_taylor) {
         std::swap(prev_dev, prev2_dev);
@@ -512,8 +518,11 @@ struct StepCacheRunner {
 
   void finish_snapshot() {
     if (!pending_metric) return;
-    last_rel_l1 = float(h_sums[0] / (h_sums[1] + 1e-8));
-    if (cache_audio) last_audio_rel_l1 = float(h_sums[2] / (h_sums[3] + 1e-8));
+    if (!(video_locked && cache_audio)) last_rel_l1 = float(h_sums[0] / (h_sums[1] + 1e-8));
+    if (cache_audio) {
+      last_audio_rel_l1 = float(h_sums[2] / (h_sums[3] + 1e-8));
+      if (video_locked) last_rel_l1 = last_audio_rel_l1;
+    }
     have_metric = true;
     pending_metric = false;
   }
@@ -1043,6 +1052,7 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
   if (has_dwd && has_cfg)
     throw std::runtime_error("dwd_adapter: --dwd-adapter does not support CFG (--cfg > 1.0); use --cfg 1.0 or omit --dwd-adapter");
   Buffers& b = model.buffers;
+  b.video_locked = detail::is_video_locked(request);
   const int steps = int(request.sigmas.size()) - 1;
   const bool early_stop = request.stop_after_step > 0;
   if (early_stop && request.stop_after_step >= steps)
