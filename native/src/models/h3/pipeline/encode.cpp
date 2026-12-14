@@ -364,7 +364,13 @@ void encode_guide_clips(const model::Options& opts, model::Model& model, engine:
     const engine::Clip clip = engine::read_clip(spec.path, spec.max_frames, 24.0);
     if (clip.count <= 0) throw std::runtime_error("extend: video has no frames");
     const int raw_frames = spec.max_frames > 0 ? std::min(clip.count, spec.max_frames) : clip.count;
+    if (clip.width != g.width || clip.height != g.height)
+      std::fprintf(stderr, "tela: warning: extend: rescaling %s from %dx%d to %dx%d\n",
+                   parse::utf8_from_path(spec.path.filename()).c_str(), clip.width, clip.height, g.width, g.height);
     const int snapped = engine::snap_guide_frames(raw_frames);
+    if (snapped != raw_frames)
+      std::fprintf(stderr, "tela: warning: extend: snapping %s from %d to %d frames (1 or 5+17k VAE grid)\n",
+                   parse::utf8_from_path(spec.path.filename()).c_str(), raw_frames, snapped);
     const int resolved = engine::resolve_guide_frame_index(spec.frame_index, g.frames, snapped);
     const engine::AudioMode eff_audio =
         model.weights.has_audio ? s.eff_pack.audio_mode : engine::AudioMode::none;
@@ -585,6 +591,12 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
     }
   }
   for (const engine::GuideClipSpec& gc : opts.guide_clips) engine::check_file(gc.path, "extend");
+  if (!opts.guide_clips.empty()) {
+    // --extend canvas = clip 1
+    // unless --size/--megapixels/--canvas override
+    const engine::ClipProbe probe = engine::probe_clip(opts.guide_clips.front().path);
+    s.eff_pack.extend_width = probe.width, s.eff_pack.extend_height = probe.height;
+  }
   engine::inpaint::CanvasMedia cm;
   prepare_canvas(opts, s.eff_pack, s.eff, s.canvas, cm);
   if (s.canvas.active &&
@@ -608,6 +620,11 @@ void resolve_inputs(const model::Options& opts, const model::Model& model, Rende
       if (s.eff_pack.pins[i] >= 0) s.keyframes.pinned.push_back(sheets[i]);
   }
   s.geometry = engine::geometry(s.eff, s.eff_pack, s.keyframes.empty() ? nullptr : &s.keyframes);
+  // inherited branch only:
+  // no other branch can claim it
+  if (s.geometry.extend_canvas_inherited)
+    log("extend", std::format("geometry source={}x{} (pass --size to override)", s.geometry.width,
+                              s.geometry.height));
   if (s.eff_pack.is_lock_video) {
     if (!model.weights.has_audio)
       throw engine::ValidationError("dub: --dub is not supported on image-only checkpoints without audio", "dub");
